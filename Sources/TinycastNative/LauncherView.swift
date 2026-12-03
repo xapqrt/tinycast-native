@@ -19,8 +19,35 @@ struct VisualEffect: NSViewRepresentable {
 /// The search field doubles as the command bar: arrows, Return and Escape are
 /// handled through NSTextField's command dispatch, so they work with the field
 /// focused (which it always is).
+/// The field is the launcher's only responder. It stays in the hierarchy in every
+/// mode so arrows, Return and Esc never depend on a global monitor.
+final class SearchFocus {
+    static let shared = SearchFocus()
+    weak var field: NSTextField?
+
+    @discardableResult
+    func focus() -> Bool {
+        guard let field, let window = field.window else { return false }
+        window.makeFirstResponder(field)
+        return isFocused
+    }
+
+    var isFocused: Bool {
+        guard let field, let window = field.window else { return false }
+        return window.firstResponder === field || window.firstResponder === field.currentEditor()
+    }
+
+    var responderDescription: String {
+        guard let field, let window = field.window else { return "no window" }
+        if window.firstResponder === field.currentEditor() { return "field editor" }
+        if window.firstResponder === field { return "text field" }
+        return String(describing: type(of: window.firstResponder as Any))
+    }
+}
+
 struct SearchField: NSViewRepresentable {
     @Binding var text: String
+    var placeholder: String
     var onSubmit: () -> Void
     var onUp: () -> Void
     var onDown: () -> Void
@@ -35,15 +62,18 @@ struct SearchField: NSViewRepresentable {
         field.drawsBackground = false
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 22, weight: .regular)
-        field.placeholderString = "Search apps, files, commands and quicklinks"
+        field.placeholderString = placeholder
         field.lineBreakMode = .byTruncatingTail
         field.usesSingleLineMode = true
+        SearchFocus.shared.field = field
         DispatchQueue.main.async { field.window?.makeFirstResponder(field) }
         return field
     }
 
     func updateNSView(_ nsView: NSTextField, context: Context) {
         if nsView.stringValue != text { nsView.stringValue = text }
+        if nsView.placeholderString != placeholder { nsView.placeholderString = placeholder }
+        SearchFocus.shared.field = nsView
         context.coordinator.parent = self
         DispatchQueue.main.async {
             if nsView.window?.firstResponder !== nsView.currentEditor() {
@@ -120,42 +150,32 @@ struct LauncherView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Image(systemName: model.actionsOpen ? "command" : (model.killMode ? "bolt.slash" : "magnifyingglass"))
+            Image(systemName: leadingIcon)
                 .font(.system(size: 18, weight: .medium))
                 .foregroundStyle(model.actionsOpen || model.killMode ? accent : .secondary)
 
-            if model.killMode && !model.actionsOpen {
-                Text("Kill an App").font(.system(size: 17, weight: .medium))
+            SearchField(text: $model.query,
+                        placeholder: placeholder,
+                        onSubmit: { model.activateSelection() },
+                        onUp: { model.moveSelection(-1) },
+                        onDown: { model.moveSelection(1) },
+                        onCancel: { cancel() })
+                .frame(height: 30)
+
+            if model.actionsOpen {
+                Text(model.actionTarget?.title ?? "Actions")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.16)))
+                    .foregroundStyle(accent)
+            } else if model.killMode {
                 Text("\(model.visibleRows.count) running")
                     .font(.system(size: 11, weight: .medium))
                     .padding(.horizontal, 7).padding(.vertical, 3)
                     .background(RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.16)))
                     .foregroundStyle(accent)
-                Spacer()
-                Text("⏎ quit   ⇧⏎ force   esc back").font(.system(size: 11)).foregroundStyle(.tertiary)
-            } else if model.actionsOpen {
-                Text(model.actionTarget?.title ?? "Actions")
-                    .font(.system(size: 17, weight: .medium))
-                    .lineLimit(1)
-                Text("Actions")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.16)))
-                    .foregroundStyle(accent)
-                Spacer()
-                Text("esc to go back").font(.system(size: 11)).foregroundStyle(.tertiary)
             } else {
-                SearchField(text: $model.query,
-                            onSubmit: { model.activateSelection() },
-                            onUp: { model.moveSelection(-1) },
-                            onDown: { model.moveSelection(1) },
-                            onCancel: {
-                                if model.actionsOpen { model.exitActions() }
-                                else if model.killMode { model.exitKillMode() }
-                                else { model.onRequestClose?() }
-                            })
-                    .frame(height: 30)
-
                 HStack(spacing: 3) {
                     ForEach(LauncherTab.allCases, id: \.self) { tab in
                         Button {
@@ -178,6 +198,30 @@ struct LauncherView: View {
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
+    }
+
+    private var leadingIcon: String {
+        if model.actionsOpen { return "command" }
+        if model.killMode { return "bolt.slash" }
+        return "magnifyingglass"
+    }
+
+    private var placeholder: String {
+        if model.actionsOpen { return "Search actions" }
+        if model.killMode { return "Kill an App — type to filter, ⏎ quits" }
+        return "Search apps, files, commands and quicklinks"
+    }
+
+    private func cancel() {
+        if model.actionsOpen {
+            model.exitActions()
+            model.query = ""
+        } else if model.killMode {
+            model.exitKillMode()
+            model.query = ""
+        } else {
+            model.onRequestClose?()
+        }
     }
 
     // MARK: body

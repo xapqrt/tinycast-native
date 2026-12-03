@@ -452,6 +452,48 @@ do {
     }
 }
 
+
+// MARK: - Keyboard reachability
+
+section("Keyboard is reachable in every mode (self-test report)")
+do {
+    let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/TinycastNative/selftest.json")
+    if let data = try? Data(contentsOf: url),
+       let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        func number(_ key: String) -> Int? { (report[key] as? NSNumber)?.intValue }
+
+        check("kill mode keeps a responder", report["focusIsField"] as? Bool == true,
+              report["focusInKillMode"] as? String ?? "unknown")
+        check("the responder is the search field, not nil",
+              (report["focusInKillMode"] as? String) == "field editor" ||
+              (report["focusInKillMode"] as? String) == "text field",
+              report["focusInKillMode"] as? String ?? "nil")
+        check("Down arrow moves the selection",
+              number("selectedAfterDown") != number("selectedBefore"),
+              "\(number("selectedBefore") ?? -1) → \(number("selectedAfterDown") ?? -1)")
+        check("Return quits the selected app",
+              report["calculatorQuit"] as? Bool == true,
+              "\(report["calculatorQuit"] ?? "missing")")
+        check("Esc leaves kill mode",
+              report["killModeAfterEsc"] as? Bool == false,
+              "\(report["killModeAfterEsc"] ?? "missing")")
+        check("focus survives Esc",
+              (report["focusAfterEsc"] as? String)?.contains("field") == true,
+              report["focusAfterEsc"] as? String ?? "nil")
+        check("typing reaches the query",
+              report["queryAfterTyping"] as? String == "abc",
+              report["queryAfterTyping"] as? String ?? "missing")
+        check("backspace stays in kill mode",
+              report["killModeAfterDelete"] as? Bool == true)
+        check("backspace edits the query",
+              report["queryAfterDelete"] as? String == "ab",
+              report["queryAfterDelete"] as? String ?? "missing")
+    } else {
+        print("SKIP  keyboard self-test — run tinycastnative://selftest first")
+    }
+}
+
 // MARK: - Done
 
 print("\n\(passed) passed, \(failed) failed")

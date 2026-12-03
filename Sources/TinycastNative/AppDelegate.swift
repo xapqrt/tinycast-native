@@ -290,7 +290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         log(String(format: "show.activate %.1f ms", (CFAbsoluteTimeGetCurrent() - t0) * 1000))
         if let host = hosting {
             DispatchQueue.main.async {
-                host.window?.makeFirstResponder(host.window?.contentView)
+                SearchFocus.shared.focus()
                 if let fired = self.hotKeyFiredAt {
                     self.log(String(format: "hotkey to usable field: %.1f ms",
                                     (CFAbsoluteTimeGetCurrent() - fired) * 1000))
@@ -321,6 +321,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func hide() {
         panel?.orderOut(nil)
         NSApp.setActivationPolicy(.accessory)
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        // Invariant: a visible panel always has the search field as its responder.
+        SearchFocus.shared.focus()
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -441,10 +446,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
                 return nil
             }
-            if event.keyCode == 53, self.model?.actionsOpen == true {
-                self.model?.exitActions()
-                return nil
-            }
             return event
         }
     }
@@ -467,6 +468,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                    let value = components.queryItems?.first(where: { $0.name == "q" })?.value {
                     model?.query = value
+                }
+            case "selftest":
+                SelfTest.shared.run(model: model!, show: { tab in self.show(tab: tab) }) { report in
+                    SelfTestReport.write(report)
+                    self.log("selftest finished")
                 }
             case "hotkey":
                 let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []

@@ -29,7 +29,7 @@ Requires the Swift toolchain from Command Line Tools (no Xcode needed).
 cd ~/Documents/code/tinycast-native
 ./scripts/build-app.sh            # release build + ad-hoc signed .app in dist/
 open dist/TinycastNative.app
-swift run TinycastChecks          # 75 assertions, exits non-zero on failure
+swift run TinycastChecks          # 84 assertions, exits non-zero on failure
 ```
 
 Move `dist/TinycastNative.app` to `/Applications` for the most predictable launch
@@ -109,7 +109,7 @@ plan; permission is what the command needs beyond everything else.
 | Quicklinks | Named URLs and paths, add/delete, actions | none | 1 |
 | Calculator | Inline result: arithmetic, brackets, powers, sqrt/trig/log, percentages | none | 1 |
 | Unit conversion | Length, mass, data, time, temperature (`5 km to mi`, `100 f to c`) | none | 1 |
-| Kill an App | Type `kill`: running user apps by memory with pid/CPU/RSS; `⏎` quit, `⇧⏎` force; actions panel offers both to mouse users | none | 1 |
+| Kill an App | Type `kill`: running user apps by memory with pid/CPU/RSS; the same search field filters them; `⏎` quit, `⇧⏎` force; `esc` returns | none | 1 |
 | System: sleep, lock | `pmset` | none | 1 |
 | System: restart, shut down | Confirmation first | Automation (prompted) | 1 |
 | System: empty trash | Confirmation, then removes `~/.Trash` contents | none | 1 |
@@ -204,7 +204,28 @@ verified without a human at the keyboard:
 | `tinycastnative://hotkey?code=49&mods=256` | rebind the hotkey (used to verify live rebinding) |
 | `tinycastnative://restart` | run Restart Launcher |
 | `tinycastnative://supervisor?on=1` / `?on=0` | install / remove the watchdog |
+| `tinycastnative://selftest` | **debug:** drive kill mode with real key events and write `selftest.json` |
 | `tinycastnative://hang` | **debug:** block the main thread for 60 s (supervisor test) |
+
+## Keyboard model
+
+The search field is the launcher's only responder, and it stays in the view in every
+mode. Kill mode and the actions panel are filters over that one field, not separate
+screens:
+
+- `kill` switches the list to running apps and changes the placeholder; arrows move,
+  `⏎` quits, `⇧⏎` force-quits, `esc` returns to commands.
+- Typing and backspace always edit the query. Deleting the last character leaves you
+  in a filtered kill list, never jumps out.
+- Invariant: while the panel is visible, the key window's first responder is the
+  search field or its field editor. The self-test asserts it.
+
+`tinycastnative://selftest` posts key events and records what happened in
+`selftest.json`; `TinycastChecks` fails if the field is not focused, if arrows do not
+move the selection, if Return does not quit, or if Esc does not leave the mode.
+In this environment CGEvent posting to our own process was dropped by the window
+server, so the self-test falls back to `NSEvent` delivered through the same responder
+chain and records `"mechanism": "NSEvent fallback"`.
 
 ## Permissions
 
@@ -230,7 +251,7 @@ Sources/TinycastKit/      models, fuzzy ranking, LaunchCenter, SQLite stores,
                           migration, calculator, local aliases/snippets,
                           process filter + shell helper
 Sources/TinycastNative/   AppKit shell: hotkey, panel, SwiftUI views, commands
-Sources/TinycastChecks/   assertion runner (75 checks, including a real app quit and a hotkey audit)
+Sources/TinycastChecks/   assertion runner (84 checks, including keyboard reachability)
 scripts/build-app.sh      release binary → ad-hoc signed .app
 ```
 

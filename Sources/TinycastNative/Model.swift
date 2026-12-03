@@ -63,7 +63,7 @@ final class AppModel: ObservableObject {
     @Published var boundChord = Preferences.shared.hotKeyDescription
     @Published var migrationNote: String?
     @Published private(set) var ready = false
-    @Published var killMode = false
+    @Published var killMode = false { didSet { if killMode != oldValue { recompute() } } }
     @Published var status: String?
 
     let launchCenter: LaunchCenter
@@ -157,9 +157,14 @@ final class AppModel: ObservableObject {
 
     // MARK: - Rows
 
-    var rowCount: Int { rows.count }
+    var rowCount: Int { visibleRows.count }
 
     private func recompute() {
+        if actionsOpen {
+            rebuildActions()
+            if selected >= actionRows.count { selected = max(0, actionRows.count - 1) }
+            return
+        }
         switch tab {
         case .clipboard: rows = clipRows()
         case .quicklinks: rows = quicklinkRows()
@@ -305,11 +310,15 @@ final class AppModel: ObservableObject {
     // MARK: - Selection
 
     func moveSelection(_ delta: Int) {
-        guard !rows.isEmpty else { return }
-        selected = max(0, min(rows.count - 1, selected + delta))
+        let list = visibleRows
+        guard !list.isEmpty else { return }
+        selected = max(0, min(list.count - 1, selected + delta))
     }
 
-    var currentRow: Row? { rows.indices.contains(selected) ? rows[selected] : nil }
+    var currentRow: Row? {
+        let list = visibleRows
+        return list.indices.contains(selected) ? list[selected] : nil
+    }
 
     func activateSelection() {
         guard let row = currentRow else { return }
@@ -471,20 +480,38 @@ final class AppModel: ObservableObject {
     func openActions() {
         guard let row = currentRow else { return }
         actionTarget = row
-        actionRows = buildActions(for: row)
+        query = ""
+        rebuildActions()
         actionsOpen = true
         selected = 0
+        SearchFocus.shared.focus()
     }
 
     func exitActions() {
         actionsOpen = false
         actionTarget = nil
         actionRows = []
+        query = ""
+        recompute()
+    }
+
+    /// Actions are filtered by the same field, so typing always narrows something.
+    private func rebuildActions() {
+        guard let target = actionTarget else { actionRows = []; return }
+        let all = buildActions(for: target)
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if q.isEmpty {
+            actionRows = all
+        } else {
+            actionRows = all.filter {
+                $0.title.localizedCaseInsensitiveContains(q) || $0.subtitle.localizedCaseInsensitiveContains(q)
+            }
+        }
     }
 
     private func refreshActionsIfOpen() {
-        guard actionsOpen, let target = actionTarget else { return }
-        actionRows = buildActions(for: target)
+        guard actionsOpen else { return }
+        rebuildActions()
         if selected >= actionRows.count { selected = max(0, actionRows.count - 1) }
     }
 
@@ -613,11 +640,14 @@ final class AppModel: ObservableObject {
         status = nil
         Processes.refreshIfNeeded()
         recompute()
+        SearchFocus.shared.focus()
     }
 
     func exitKillMode() {
         killMode = false
+        query = ""
         recompute()
+        SearchFocus.shared.focus()
     }
 
     func quit(_ process: AppProcess, force: Bool) {
