@@ -146,7 +146,6 @@ commands, file actions.
 
 | What | Budget | Measured |
 |---|---|---|
-|---|---|---|
 | Idle memory (phys footprint, `top` MEM) | < 40 MB | **29 MB** fresh; ~40 MB after opening windows (Tinycast: 53 MB) |
 | Idle memory (`ps` RSS, includes shared frameworks) | — | ~104 MB (Tinycast: 53 MB) |
 | Hotkey → usable search field | < 50 ms | **44.7 ms cold, 28.1 ms warm** (`hotkey.log`) |
