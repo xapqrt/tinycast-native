@@ -64,6 +64,7 @@ final class AppModel: ObservableObject {
     @Published var migrationNote: String?
     @Published private(set) var ready = false
     @Published var killMode = false { didSet { if killMode != oldValue { recompute() } } }
+    @Published var showHelp = false
     @Published var status: String?
 
     let launchCenter: LaunchCenter
@@ -308,6 +309,36 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - Selection
+
+    /// ← / → switch tabs only while the query is empty; otherwise the caret wins.
+    func emptyQueryTabStep(_ delta: Int) -> Bool {
+        guard query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        guard !actionsOpen, !killMode, !showHelp else { return false }
+        cycleTab(delta)
+        return true
+    }
+
+    func cycleTab(_ delta: Int) {
+        let all = LauncherTab.allCases
+        guard let index = all.firstIndex(of: tab) else { return }
+        let next = (index + delta + all.count) % all.count
+        tab = all[next]
+        SearchFocus.shared.focus()
+    }
+
+    func handleEscape() {
+        if showHelp { showHelp = false; SearchFocus.shared.focus(); return }
+        if actionsOpen { exitActions(); return }
+        if killMode { exitKillMode(); return }
+        if tab != .results { tab = .results; SearchFocus.shared.focus(); return }
+        onRequestClose?()
+    }
+
+    func toggleHelp() {
+        showHelp.toggle()
+        if showHelp { query = "" }
+        SearchFocus.shared.focus()
+    }
 
     func moveSelection(_ delta: Int) {
         let list = visibleRows

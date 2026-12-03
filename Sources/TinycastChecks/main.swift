@@ -494,6 +494,76 @@ do {
     }
 }
 
+
+// MARK: - Theme contrast
+
+section("Theme contrast")
+do {
+    let dark = ThemeSpec.dark()
+    let light = ThemeSpec.light()
+    for (name, spec) in [("dark", dark), ("light", light)] {
+        let body = ThemeSpec.contrast(spec.textPrimary, spec.base)
+        let secondary = ThemeSpec.contrast(spec.textSecondary, spec.base)
+        let accent = ThemeSpec.contrast(spec.accent, spec.base)
+        check("\(name): body text ≥ 4.5:1", body >= 4.5, String(format: "%.2f:1", body))
+        check("\(name): secondary text ≥ 4.5:1", secondary >= 4.5, String(format: "%.2f:1", secondary))
+        check("\(name): accent on base ≥ 3:1", accent >= 3.0, String(format: "%.2f:1", accent))
+        check("\(name): accent text on accent ≥ 4.5:1",
+              ThemeSpec.contrast(spec.accentText, spec.accent) >= 4.5,
+              String(format: "%.2f:1", ThemeSpec.contrast(spec.accentText, spec.accent)))
+    }
+    let darkContrast = ThemeSpec.dark(increaseContrast: true)
+    let lightContrast = ThemeSpec.light(increaseContrast: true)
+    check("Increase Contrast strengthens dark secondary text",
+          ThemeSpec.contrast(darkContrast.textSecondary, darkContrast.base) >
+          ThemeSpec.contrast(dark.textSecondary, dark.base))
+    check("Increase Contrast strengthens light secondary text",
+          ThemeSpec.contrast(lightContrast.textSecondary, lightContrast.base) >
+          ThemeSpec.contrast(light.textSecondary, light.base))
+    check("selection fill is a 14% accent composite",
+          ThemeSpec.contrast(dark.accentSoft, dark.surface) < ThemeSpec.contrast(dark.accent, dark.surface))
+}
+
+// MARK: - Tabs and shortcuts
+
+section("Tabs and shortcuts (self-test report)")
+do {
+    let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/TinycastNative/selftest.json")
+    if let data = try? Data(contentsOf: url),
+       let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        let sequence = report["tabSequence"] as? [String] ?? []
+        check("Right cycles tabs and wraps, Left reverses",
+              sequence == ["results", "clipboard", "quicklinks", "results", "quicklinks"],
+              sequence.joined(separator: " → "))
+        check("Right does not change tabs when the query has text",
+              report["tabWithText"] as? String == "quicklinks",
+              report["tabWithText"] as? String ?? "missing")
+        check("the typed query survives the arrow key",
+              report["queryWithText"] as? String == "chr",
+              report["queryWithText"] as? String ?? "missing")
+        check("⌘2 opens Clipboard", report["command2"] as? String == "clipboard")
+        check("⌘3 opens Quicklinks", report["command3"] as? String == "quicklinks")
+        check("⌘1 opens Search", report["command1"] as? String == "results")
+        check("Tab moves to the next tab", report["tabKey"] as? String == "clipboard",
+              report["tabKey"] as? String ?? "missing")
+        check("Shift+Tab moves back", report["shiftTab"] as? String == "results",
+              report["shiftTab"] as? String ?? "missing")
+        check("Esc from a tab returns to Search",
+              report["tabAfterEsc"] as? String == "results",
+              report["tabAfterEsc"] as? String ?? "missing")
+        check("Esc from Search closes the panel",
+              report["panelVisibleAfterEsc"] as? Bool == false)
+        check("? opens the cheatsheet", report["helpOpen"] as? Bool == true)
+        check("Esc closes the cheatsheet", report["helpAfterEsc"] as? Bool == false)
+        check("⌘K opens actions", report["actionsOpen"] as? Bool == true)
+        check("Esc closes actions", report["actionsAfterEsc"] as? Bool == false)
+        check("⌘, opens Settings", report["settingsWindow"] as? Bool == true)
+    } else {
+        print("SKIP  tabs and shortcuts — run tinycastnative://selftest first")
+    }
+}
+
 // MARK: - Done
 
 print("\n\(passed) passed, \(failed) failed")

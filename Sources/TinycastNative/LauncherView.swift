@@ -13,14 +13,13 @@ struct VisualEffect: NSViewRepresentable {
         view.state = .active
         return view
     }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+    }
 }
 
-/// The search field doubles as the command bar: arrows, Return and Escape are
-/// handled through NSTextField's command dispatch, so they work with the field
-/// focused (which it always is).
 /// The field is the launcher's only responder. It stays in the hierarchy in every
-/// mode so arrows, Return and Esc never depend on a global monitor.
+/// mode, so arrows, Return and Esc never depend on a global monitor.
 final class SearchFocus {
     static let shared = SearchFocus()
     weak var field: NSTextField?
@@ -48,10 +47,15 @@ final class SearchFocus {
 struct SearchField: NSViewRepresentable {
     @Binding var text: String
     var placeholder: String
+    var textColor: NSColor
     var onSubmit: () -> Void
     var onUp: () -> Void
     var onDown: () -> Void
     var onCancel: () -> Void
+    var onLeft: () -> Bool
+    var onRight: () -> Bool
+    var onNextTab: () -> Void
+    var onPreviousTab: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -63,6 +67,7 @@ struct SearchField: NSViewRepresentable {
         field.focusRingType = .none
         field.font = .systemFont(ofSize: 22, weight: .regular)
         field.placeholderString = placeholder
+        field.textColor = textColor
         field.lineBreakMode = .byTruncatingTail
         field.usesSingleLineMode = true
         SearchFocus.shared.field = field
@@ -73,8 +78,9 @@ struct SearchField: NSViewRepresentable {
     func updateNSView(_ nsView: NSTextField, context: Context) {
         if nsView.stringValue != text { nsView.stringValue = text }
         if nsView.placeholderString != placeholder { nsView.placeholderString = placeholder }
-        SearchFocus.shared.field = nsView
+        if nsView.textColor != textColor { nsView.textColor = textColor }
         context.coordinator.parent = self
+        SearchFocus.shared.field = nsView
         DispatchQueue.main.async {
             if nsView.window?.firstResponder !== nsView.currentEditor() {
                 nsView.window?.makeFirstResponder(nsView)
@@ -97,6 +103,10 @@ struct SearchField: NSViewRepresentable {
             case #selector(NSResponder.moveDown(_:)): parent.onDown(); return true
             case #selector(NSResponder.insertNewline(_:)): parent.onSubmit(); return true
             case #selector(NSResponder.cancelOperation(_:)): parent.onCancel(); return true
+            case #selector(NSResponder.moveLeft(_:)): return parent.onLeft()
+            case #selector(NSResponder.moveRight(_:)): return parent.onRight()
+            case #selector(NSResponder.insertTab(_:)): parent.onNextTab(); return true
+            case #selector(NSResponder.insertBacktab(_:)): parent.onPreviousTab(); return true
             default: return false
             }
         }
@@ -126,23 +136,25 @@ final class ImageCache {
 
 struct LauncherView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var appearance = Appearance.shared
+    @Environment(\.colorScheme) private var colorScheme
 
-    private let accent = Color(red: 0.36, green: 0.55, blue: 0.98)
+    private var theme: Theme { Theme(colorScheme: colorScheme, appearance: appearance) }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider().opacity(0.5)
+            Rectangle().fill(theme.hairline).frame(height: 1)
             content
-            Divider().opacity(0.5)
+            Rectangle().fill(theme.hairline).frame(height: 1)
             footer
         }
         .frame(width: 720, height: 480)
-        .background(VisualEffect(material: .popover))
+        .background(theme.panelBackground)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                .strokeBorder(theme.hairlineStrong, lineWidth: 1)
         )
     }
 
@@ -152,83 +164,92 @@ struct LauncherView: View {
         HStack(spacing: 12) {
             Image(systemName: leadingIcon)
                 .font(.system(size: 18, weight: .medium))
-                .foregroundStyle(model.actionsOpen || model.killMode ? accent : .secondary)
+                .foregroundStyle(model.actionsOpen || model.killMode ? theme.accent : theme.secondary)
+                .frame(width: 22)
 
             SearchField(text: $model.query,
                         placeholder: placeholder,
+                        textColor: NSColor(theme.text),
                         onSubmit: { model.activateSelection() },
                         onUp: { model.moveSelection(-1) },
                         onDown: { model.moveSelection(1) },
-                        onCancel: { cancel() })
+                        onCancel: { cancel() },
+                        onLeft: { model.emptyQueryTabStep(-1) },
+                        onRight: { model.emptyQueryTabStep(1) },
+                        onNextTab: { model.cycleTab(1) },
+                        onPreviousTab: { model.cycleTab(-1) })
                 .frame(height: 30)
 
             if model.actionsOpen {
-                Text(model.actionTarget?.title ?? "Actions")
-                    .font(.system(size: 11, weight: .medium))
-                    .lineLimit(1)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.16)))
-                    .foregroundStyle(accent)
+                pill(model.actionTarget?.title ?? "Actions")
             } else if model.killMode {
-                Text("\(model.visibleRows.count) running")
-                    .font(.system(size: 11, weight: .medium))
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(accent.opacity(0.16)))
-                    .foregroundStyle(accent)
+                pill("\(model.visibleRows.count) running")
             } else {
-                HStack(spacing: 3) {
-                    ForEach(LauncherTab.allCases, id: \.self) { tab in
-                        Button {
-                            model.tab = tab
-                        } label: {
-                            Text(tab.title)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(model.tab == tab ? Color.primary.opacity(0.12) : .clear)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(model.tab == tab ? .primary : .secondary)
-                    }
-                }
+                tabs
             }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
     }
 
+    private var tabs: some View {
+        HStack(spacing: 2) {
+            ForEach(LauncherTab.allCases, id: \.self) { tab in
+                Button {
+                    model.tab = tab
+                    SearchFocus.shared.focus()
+                } label: {
+                    VStack(spacing: 3) {
+                        Text(tab.title)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .tracking(-0.1)
+                            .foregroundStyle(model.tab == tab ? theme.text : theme.secondary)
+                        Rectangle()
+                            .fill(model.tab == tab ? theme.accent : Color.clear)
+                            .frame(height: 2)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 5)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func pill(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6).fill(theme.accentSoft))
+            .foregroundStyle(theme.accent)
+    }
+
     private var leadingIcon: String {
         if model.actionsOpen { return "command" }
         if model.killMode { return "bolt.slash" }
+        if model.showHelp { return "keyboard" }
         return "magnifyingglass"
     }
 
     private var placeholder: String {
+        if model.showHelp { return "Keyboard shortcuts — esc to close" }
         if model.actionsOpen { return "Search actions" }
         if model.killMode { return "Kill an App — type to filter, ⏎ quits" }
         return "Search apps, files, commands and quicklinks"
     }
 
     private func cancel() {
-        if model.actionsOpen {
-            model.exitActions()
-            model.query = ""
-        } else if model.killMode {
-            model.exitKillMode()
-            model.query = ""
-        } else {
-            model.onRequestClose?()
-        }
+        model.handleEscape()
     }
 
     // MARK: body
 
     @ViewBuilder
     private var content: some View {
-        if !model.ready && model.tab == .results && model.query.isEmpty {
+        if model.showHelp {
+            HelpView(theme: theme)
+        } else if !model.ready && model.tab == .results && model.query.isEmpty {
             loadingState
         } else if model.visibleRows.isEmpty {
             emptyState(model.tab == .clipboard ? "No clipboard history yet"
@@ -247,10 +268,9 @@ struct LauncherView: View {
                 }
                 .onChange(of: model.selected) { value in
                     let rows = model.visibleRows
-                    if rows.indices.contains(value) {
-                        withAnimation(.easeOut(duration: 0.12)) {
-                            proxy.scrollTo(rows[value].id, anchor: .center)
-                        }
+                    guard rows.indices.contains(value) else { return }
+                    withAnimation(theme.motion) {
+                        proxy.scrollTo(rows[value].id, anchor: .center)
                     }
                 }
             }
@@ -259,8 +279,10 @@ struct LauncherView: View {
 
     private var loadingState: some View {
         VStack(spacing: 10) {
-            ProgressView().controlSize(.small)
-            Text("Indexing apps and files…").font(.system(size: 12)).foregroundStyle(.secondary)
+            ProgressView().controlSize(.small).tint(theme.accent)
+            Text("Indexing apps and files…")
+                .font(.system(size: 12))
+                .foregroundStyle(theme.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -269,17 +291,19 @@ struct LauncherView: View {
 
     @ViewBuilder
     private func rowView(_ row: Row, index: Int) -> some View {
+        let selected = index == model.selected
         HStack(spacing: 11) {
-            icon(for: row).frame(width: 28, height: 28)
+            icon(for: row).frame(width: 26, height: 26)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.text)
                     .lineLimit(2)
                 if !row.subtitle.isEmpty {
                     Text(row.subtitle)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(theme.tertiary)
                         .lineLimit(1)
                 }
             }
@@ -289,25 +313,34 @@ struct LauncherView: View {
                 Text(alias)
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
                     .padding(.horizontal, 5).padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.07)))
-                    .foregroundStyle(.secondary)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(theme.hairline))
+                    .foregroundStyle(theme.secondary)
             }
             if let badge = row.badge {
                 Text(badge)
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(theme.tertiary)
             }
             if model.pendingLabels.contains(row.title) {
-                ProgressView().controlSize(.small)
+                ProgressView().controlSize(.small).tint(theme.accent)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(index == model.selected ? accent.opacity(0.16) : .clear)
+                .fill(selected ? theme.selectionFill : Color.clear)
         )
+        .overlay(alignment: .leading) {
+            if selected {
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(theme.accent)
+                    .frame(width: 2)
+                    .padding(.vertical, 6)
+            }
+        }
         .contentShape(Rectangle())
+        .animation(theme.motion, value: selected)
         .onTapGesture {
             model.selected = index
             model.activate(row)
@@ -332,38 +365,44 @@ struct LauncherView: View {
         case .entry(let entry) where entry.kind != .quicklink:
             Image(nsImage: NSWorkspace.shared.icon(forFile: entry.target.url.path))
                 .resizable()
-                .frame(width: 26, height: 26)
+                .frame(width: 22, height: 22)
+                .padding(2)
+                .background(RoundedRectangle(cornerRadius: 6).fill(theme.raised))
         case .process(let process):
             Image(nsImage: NSRunningApplication(processIdentifier: process.pid)?.icon
                   ?? NSWorkspace.shared.icon(forFile: "/System/Applications"))
                 .resizable()
-                .frame(width: 26, height: 26)
+                .frame(width: 22, height: 22)
+                .padding(2)
+                .background(RoundedRectangle(cornerRadius: 6).fill(theme.raised))
         case .clip(let clip):
             if clip.kind == "image",
                let path = model.clipboardStore.resolvedImagePath(for: clip),
                let image = ImageCache.shared.image(path: path) {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
-                    .frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 6))
+                    .frame(width: 26, height: 26).clipShape(RoundedRectangle(cornerRadius: 6))
             } else {
-                symbol("text.alignleft")
+                symbolTile("text.alignleft")
             }
+        case .calculation:
+            symbolTile("equal")
         default:
-            symbol(row.symbol ?? "circle")
+            symbolTile(row.symbol ?? "circle")
         }
     }
 
-    private func symbol(_ name: String) -> some View {
+    private func symbolTile(_ name: String) -> some View {
         Image(systemName: name)
-            .font(.system(size: 13))
-            .frame(width: 28, height: 28)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
-            .foregroundStyle(.secondary)
+            .font(.system(size: 20, weight: .medium))
+            .frame(width: 26, height: 26)
+            .background(RoundedRectangle(cornerRadius: 6).fill(theme.raised))
+            .foregroundStyle(theme.secondary)
     }
 
     private func emptyState(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 12.5))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(theme.secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -372,53 +411,34 @@ struct LauncherView: View {
     private var footer: some View {
         VStack(spacing: 0) {
             if let status = model.status, model.error == nil {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                    Text(status).font(.system(size: 11.5))
-                    Spacer(minLength: 6)
-                    Button { model.status = nil } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).font(.system(size: 10))
-                }
-                .foregroundStyle(.green)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
-                .background(Color.green.opacity(0.08))
+                banner(status, icon: "checkmark.circle.fill", tint: theme.success)
             }
             if let error = model.error {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11))
-                    Text(error).font(.system(size: 11.5)).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 6)
-                    Button { model.error = nil } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.plain).font(.system(size: 10))
-                }
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Color.orange.opacity(0.10))
+                banner(error, icon: "exclamationmark.triangle.fill", tint: theme.warning, dismiss: true)
             }
-
             HStack(spacing: 10) {
                 Text(hint)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-                if model.tab == .quicklinks && !model.actionsOpen {
+                    .font(.system(size: 11))
+                    .foregroundStyle(theme.tertiary)
+                    .lineLimit(1)
+                if model.tab == .quicklinks && !model.actionsOpen && !model.showHelp {
                     Button { model.onAddQuicklink?() } label: {
                         Label("Add quicklink", systemImage: "plus")
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: 11, weight: .medium))
                     }
-                    .buttonStyle(.plain).foregroundStyle(accent)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(theme.accent)
                 }
                 Spacer()
                 if let note = model.migrationNote {
-                    Text(note).font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    Text(note).font(.system(size: 11)).foregroundStyle(theme.tertiary)
                 }
                 if !model.pendingLabels.isEmpty {
                     HStack(spacing: 5) {
-                        ProgressView().controlSize(.mini)
-                        Text("Launching…").font(.system(size: 10.5))
+                        ProgressView().controlSize(.mini).tint(theme.accent)
+                        Text("Launching…").font(.system(size: 11))
                     }
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(theme.secondary)
                 }
             }
             .padding(.horizontal, 16)
@@ -426,13 +446,90 @@ struct LauncherView: View {
         }
     }
 
+    private func banner(_ text: String, icon: String, tint: Color, dismiss: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: icon).font(.system(size: 11))
+            Text(text).font(.system(size: 11.5)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            if dismiss {
+                Button { model.error = nil } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.plain).font(.system(size: 10))
+            }
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(tint.opacity(0.10))
+    }
+
     private var hint: String {
-        if model.actionsOpen { return "↑↓ to move   ⏎ to run   esc to go back" }
-        if model.killMode { return "type to filter apps   ⏎ graceful quit   ⇧⏎ force quit   ⌘K actions" }
+        if model.showHelp { return "esc closes this list" }
+        if model.actionsOpen { return "↑↓ move   ⏎ run   esc back   ? shortcuts" }
+        if model.killMode { return "↑↓ move   ⏎ quit   ⇧⏎ force   esc back" }
         switch model.tab {
-        case .results: return "↑↓ move   ⏎ open   ⌘K actions   \(model.hotKeyHint) to hide"
-        case .clipboard: return "⏎ copies   ⌘K pin or delete   typing filters"
-        case .quicklinks: return "⏎ opens the link   ⌘K actions"
+        case .results:
+            return "↑↓ move   ⏎ open   ←→ tabs   ⌘K actions   ⌘, settings   ? shortcuts   \(model.hotKeyHint) hide"
+        case .clipboard:
+            return "↑↓ move   ⏎ copy   ⇧⏎ paste   ←→ tabs   ⌘K actions   esc results"
+        case .quicklinks:
+            return "↑↓ move   ⏎ open   ←→ tabs   ⌘K actions   esc results"
+        }
+    }
+}
+
+// MARK: - Cheatsheet
+
+struct HelpView: View {
+    let theme: Theme
+
+    private let groups: [(String, [(String, String)])] = [
+        ("Move", [
+            ("↑ / ↓", "Move the highlight"),
+            ("← / →", "Switch tab when the query is empty"),
+            ("Tab / ⇧Tab", "Next / previous tab"),
+            ("⌘1 ⌘2 ⌘3", "Search, Clipboard, Quicklinks"),
+        ]),
+        ("Act", [
+            ("⏎", "Open, copy or run the highlighted row"),
+            ("⇧⏎", "Secondary action (force quit, paste)"),
+            ("⌘K", "Actions panel for the row"),
+            ("esc", "Back a level; close from Search"),
+        ]),
+        ("Other", [
+            ("?", "This list"),
+            ("⌘,", "Settings"),
+            ("⌘Space", "Show or hide the launcher"),
+            ("kill", "Type it to list running apps"),
+        ]),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                ForEach(groups, id: \.0) { group in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(group.0.uppercased())
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(theme.tertiary)
+                        ForEach(group.1, id: \.0) { item in
+                            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                                Text(item.0)
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(theme.accent)
+                                    .frame(width: 92, alignment: .leading)
+                                Text(item.1)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(theme.text)
+                                Spacer()
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

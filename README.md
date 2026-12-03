@@ -29,7 +29,7 @@ Requires the Swift toolchain from Command Line Tools (no Xcode needed).
 cd ~/Documents/code/tinycast-native
 ./scripts/build-app.sh            # release build + ad-hoc signed .app in dist/
 open dist/TinycastNative.app
-swift run TinycastChecks          # 84 assertions, exits non-zero on failure
+swift run TinycastChecks          # 110 assertions, exits non-zero on failure
 ```
 
 Move `dist/TinycastNative.app` to `/Applications` for the most predictable launch
@@ -204,8 +204,48 @@ verified without a human at the keyboard:
 | `tinycastnative://hotkey?code=49&mods=256` | rebind the hotkey (used to verify live rebinding) |
 | `tinycastnative://restart` | run Restart Launcher |
 | `tinycastnative://supervisor?on=1` / `?on=0` | install / remove the watchdog |
-| `tinycastnative://selftest` | **debug:** drive kill mode with real key events and write `selftest.json` |
+| `tinycastnative://selftest?detached=1` | **debug:** run the keyboard suite without activating or showing a window |
+| `tinycastnative://render?mode=dark&path=/tmp/x.png` | **debug:** draw the real view to a bitmap, no window |
+| `tinycastnative://appearance?mode=dark` | **debug:** force dark/light appearance |
 | `tinycastnative://hang` | **debug:** block the main thread for 60 s (supervisor test) |
+
+## Look and keyboard
+
+Graphite surfaces with one warm amber accent, quiet hairlines, no gradients or
+glow. Tokens live in `ThemeSpec` so contrast is computed rather than eyeballed; the
+checks print the ratios:
+
+| | body text | secondary | accent on base | text on accent |
+|---|---|---|---|---|
+| Dark | 16.56:1 | 7.34:1 | 9.79:1 | 10.14:1 |
+| Light | 17.04:1 | 5.73:1 | 4.52:1 | 4.84:1 |
+
+Increase Contrast strengthens hairlines and secondary text; Reduce Transparency
+swaps the material for a flat surface; Reduce Motion drops the 90/120 ms
+animations. Selection is a 14% accent fill plus a 2 px leading accent bar.
+
+Both appearances were rendered from the real view with
+`tinycastnative://render` into `docs/theme-dark.png` and `docs/theme-light.png` —
+no window was created or raised to check them.
+
+### Keyboard
+
+| Key | Action |
+|---|---|
+| ↑ / ↓ | move the highlight, scrolled into view |
+| ← / → | previous / next tab **when the query is empty**; otherwise the caret moves |
+| Tab / ⇧Tab | next / previous tab |
+| ⌘1 ⌘2 ⌘3 | Search, Clipboard, Quicklinks |
+| ⏎ | open, copy or run the row |
+| ⇧⏎ | secondary action (force quit, paste) |
+| ⌘K | actions panel |
+| esc | back a level: help → actions → kill → tab → close |
+| ? | keyboard cheatsheet |
+| ⌘, | settings |
+
+Navigation is intercepted in `LauncherPanel.sendEvent` because a single-line
+`NSTextField` consumes arrows and Esc itself and never forwards them to its
+delegate. The search field stays first responder throughout.
 
 ## Keyboard model
 
@@ -251,7 +291,7 @@ Sources/TinycastKit/      models, fuzzy ranking, LaunchCenter, SQLite stores,
                           migration, calculator, local aliases/snippets,
                           process filter + shell helper
 Sources/TinycastNative/   AppKit shell: hotkey, panel, SwiftUI views, commands
-Sources/TinycastChecks/   assertion runner (84 checks, including keyboard reachability)
+Sources/TinycastChecks/   assertion runner (110 checks: keyboard, contrast, launch, data)
 scripts/build-app.sh      release binary → ad-hoc signed .app
 ```
 

@@ -4,8 +4,18 @@ import Carbon.HIToolbox
 import TinycastKit
 
 final class LauncherPanel: NSPanel {
+    /// Every key event for this window passes here before the field editor, which is
+    /// the only reliable place to catch arrows and Esc: a single-line NSTextField
+    /// consumes them itself and never forwards them to its delegate.
+    var keyInterceptor: ((NSEvent) -> Bool)?
+
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, keyInterceptor?(event) == true { return }
+        super.sendEvent(event)
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
@@ -19,6 +29,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var activeChord = ""
     private var pollTimer: Timer?
     private var heartbeatTimer: Timer?
+    /// Set while a detached (no-focus) test runs; keeps auxiliary windows from
+    /// stealing activation too.
+    var testingDetached = false
     private var settingsWindow: NSWindow?
     private var keyMonitor: Any?
     private var hotKeyFiredAt: CFAbsoluteTime?
@@ -79,6 +92,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let tab = (note.object as? String).flatMap(LauncherTab.init(rawValue:)) ?? .results
             self?.show(tab: tab)
         }
+    }
+
+    /// Draws the real view into a bitmap without creating or raising a window, so a
+    /// theme can be inspected without appearing on anyone's desktop.
+    func renderSnapshot(dark: Bool, path: String) {
+        guard let model else { return }
+        let previous = Appearance.shared.forceOpaque
+        Appearance.shared.forceOpaque = true
+        let view = NSHostingView(rootView: LauncherView(model: model)
+            .environment(\.colorScheme, dark ? .dark : .light))
+        view.frame = NSRect(x: 0, y: 0, width: 720, height: 480)
+        view.layoutSubtreeIfNeeded()
+        if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: rep)
+            if let data = rep.representation(using: .png, properties: [:]) {
+                try? data.write(to: URL(fileURLWithPath: path))
+                log("snapshot written: \(path) dark=\(dark)")
+            }
+        }
+        Appearance.shared.forceOpaque = previous
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -261,6 +294,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let panel, panel.isVisible { hide() } else { show() }
     }
 
+    /// Testing/showing without taking the user's focus or Space: the panel is
+    /// ordered front off-screen and never activates the app.
+    func showDetached() {
+        guard let panel else { return }
+        panel.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        panel.orderFrontRegardless()
+        panel.makeKey()
+        focusedField()
+    }
+
+    private func focusedField() {
+        DispatchQueue.main.async { SearchFocus.shared.focus() }
+    }
+
     func show(tab: LauncherTab = .results) {
         guard let model else { return }
         let t0 = CFAbsoluteTimeGetCurrent()
@@ -434,20 +481,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func installKeyMonitor() {
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel?.isVisible == true else { return event }
-            if event.modifierFlags.contains(.command),
-               event.charactersIgnoringModifiers?.lowercased() == "k" {
-                if self.model?.actionsOpen == true {
-                    self.model?.exitActions()
-                } else {
-                    self.model?.openActions()
-                }
-                return nil
+    /// One place for the shortcuts that are not field commands. Returns true when
+    /// the event was consumed.
+    func handleShortcut(_ event: NSEvent) -> Bool {
+        guard let model else { return false }
+        if event.modifierFlags.contains(.command) {
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "k":
+                if model.actionsOpen { model.exitActions() } else { model.openActions() }
+                return true
+            case "1": model.showHelp = false; model.tab = .results; SearchFocus.shared.focus(); return true
+            case "2": model.showHelp = false; model.tab = .clipboard; SearchFocus.shared.focus(); return true
+            case "3": model.showHelp = false; model.tab = .quicklinks; SearchFocus.shared.focus(); return true
+            case ",": showSettings(); return true
+            default: break
             }
-            return event
         }
+        if event.characters == "?", model.query.isEmpty {
+            model.toggleHelp()
+            return true
+        }
+        return false
+    }
+
+    private func installKeyMonitor() {
+        panel?.keyInterceptor = { [weak self] event in
+            self?.handleNavigation(event) ?? false
+        }
+    }
+
+    /// Keys the field editor would otherwise swallow. The field stays first responder.
+    func handleNavigation(_ event: NSEvent) -> Bool {
+        guard let model else { return false }
+        switch event.keyCode {
+        case 123:
+            if model.emptyQueryTabStep(-1) { return true }
+        case 124:
+            if model.emptyQueryTabStep(1) { return true }
+        case 53:
+            model.handleEscape()
+            return true
+        case 48:
+            let backwards = event.modifierFlags.contains(.shift) || event.characters == "\u{19}"
+            model.cycleTab(backwards ? -1 : 1)
+            return true
+        case 125:
+            model.moveSelection(1)
+            return true
+        case 126:
+            model.moveSelection(-1)
+            return true
+        case 36:
+            model.activateSelection()
+            return true
+        default:
+            break
+        }
+        return handleShortcut(event)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -469,10 +559,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                    let value = components.queryItems?.first(where: { $0.name == "q" })?.value {
                     model?.query = value
                 }
+            case "appearance":
+                let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "mode" })?.value
+                switch value {
+                case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+                case "light": NSApp.appearance = NSAppearance(named: .aqua)
+                default: NSApp.appearance = nil
+                }
+            case "render":
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let mode = items.first { $0.name == "mode" }?.value ?? "dark"
+                let path = items.first { $0.name == "path" }?.value ?? "/tmp/tinycast.png"
+                self.renderSnapshot(dark: mode == "dark", path: path)
+            case "windowid":
+                showDetached()
+                try? String(panel?.windowNumber ?? 0)
+                    .write(to: supportDir.appendingPathComponent("window.id"), atomically: true, encoding: .utf8)
             case "selftest":
-                SelfTest.shared.run(model: model!, show: { tab in self.show(tab: tab) }) { report in
-                    SelfTestReport.write(report)
-                    self.log("selftest finished")
+                let detached = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "detached" })?.value == "1"
+                self.testingDetached = detached
+                SelfTest.shared.run(model: model!,
+                                    show: { tab in
+                                        if detached { self.showDetached() } else { self.show(tab: tab) }
+                                    }) { report in
+                    if let error = SelfTestReport.write(report) {
+                        self.log("selftest report failed: \(error)")
+                    } else {
+                        self.log("selftest finished")
+                    }
                 }
             case "hotkey":
                 let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []

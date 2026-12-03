@@ -1,18 +1,18 @@
 import AppKit
 import TinycastKit
 
-/// Drives the launcher with real key events posted to this process and records what
-/// actually happened. This is how keyboard behaviour is verified without a human:
-/// `CGEvent.postToPid` bypasses synthetic-focus limits while still going through the
-/// normal responder chain, so a missing first responder fails here.
+/// Drives the launcher with key events and records what actually happened. This is
+/// how keyboard behaviour is verified without a human: the app posts events to
+/// itself, so a missing responder or a dead binding fails here.
 final class SelfTest {
 
     static let shared = SelfTest()
     private var report: [String: Any] = [:]
-
-    /// Mechanism used for the last steps: CGEvent when the window server accepts it,
-    /// otherwise a real NSEvent delivered through the same responder chain.
     private var mechanism = "CGEvent"
+    private var showLauncher: ((LauncherTab) -> Void)?
+    private var tabLog: [String] = []
+
+    // MARK: - Events
 
     private func post(_ keyCode: CGKeyCode) {
         let source = CGEventSource(stateID: .combinedSessionState)
@@ -20,17 +20,19 @@ final class SelfTest {
         CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)?.postToPid(getpid())
     }
 
-    private func sendEvent(_ keyCode: CGKeyCode, _ characters: String) {
+    private func sendEvent(_ keyCode: CGKeyCode, _ characters: String,
+                           flags: NSEvent.ModifierFlags = []) {
         guard let window = NSApp.keyWindow ?? NSApp.windows.first else { return }
         for isDown in [true, false] {
             guard let event = NSEvent.keyEvent(with: isDown ? .keyDown : .keyUp,
-                                               location: .zero, modifierFlags: [],
+                                               location: .zero, modifierFlags: flags,
                                                timestamp: ProcessInfo.processInfo.systemUptime,
                                                windowNumber: window.windowNumber, context: nil,
                                                characters: characters,
                                                charactersIgnoringModifiers: characters,
                                                isARepeat: false, keyCode: keyCode) else { continue }
-            NSApp.sendEvent(event)
+            // postEvent enqueues it like a hardware key, so local monitors see it.
+            NSApp.postEvent(event, atStart: false)
         }
     }
 
@@ -47,8 +49,34 @@ final class SelfTest {
         CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)?.postToPid(getpid())
     }
 
+    /// Command shortcuts go through the same handler the live monitor uses.
+    @discardableResult
+    private func shortcut(_ key: String) -> Bool {
+        guard let delegate = NSApp.delegate as? AppDelegate,
+              let window = NSApp.keyWindow ?? NSApp.windows.first,
+              let event = NSEvent.keyEvent(with: .keyDown, location: .zero,
+                                           modifierFlags: [.command], timestamp: 0,
+                                           windowNumber: window.windowNumber, context: nil,
+                                           characters: key, charactersIgnoringModifiers: key,
+                                           isARepeat: false, keyCode: 0) else { return false }
+        return delegate.handleShortcut(event)
+    }
+
+    private func run(_ steps: [() -> Void], gap: TimeInterval = 0.28, done: @escaping () -> Void) {
+        guard !steps.isEmpty else { return done() }
+        var rest = steps
+        let step = rest.removeFirst()
+        step()
+        DispatchQueue.main.asyncAfter(deadline: .now() + gap) {
+            self.run(rest, gap: gap, done: done)
+        }
+    }
+
+    // MARK: - Sequence
+
     func run(model: AppModel, show: @escaping (LauncherTab) -> Void, finish: @escaping ([String: Any]) -> Void) {
         report = ["startedAt": ISO8601DateFormatter().string(from: Date())]
+        showLauncher = show
 
         let calculator = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.calculator")
         if let calculator {
@@ -59,8 +87,11 @@ final class SelfTest {
             show(.results)
             model.enterKillMode()
             Processes.refreshIfNeeded()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
-                self.stepFocus(model: model, hasCalculator: calculator != nil, finish: finish)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                Processes.refreshIfNeeded()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    self.stepFocus(model: model, hasCalculator: calculator != nil, finish: finish)
+                }
             }
         }
     }
@@ -72,12 +103,8 @@ final class SelfTest {
         report["focusIsField"] = SearchFocus.shared.isFocused
         report["selectedBefore"] = model.selected
         report["appActive"] = NSApp.isActive
-        report["keyWindow"] = NSApp.keyWindow?.title ?? "none"
-        report["panelVisible"] = NSApp.windows.first(where: { $0 is LauncherPanel })?.isVisible ?? false
         report["rowTitles"] = model.visibleRows.prefix(20).map(\.title)
 
-        // Down arrow must move the highlight. Try CGEvent first; if the window
-        // server drops it, deliver an NSEvent through the same responder chain.
         let before = model.selected
         post(125)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -94,29 +121,26 @@ final class SelfTest {
     }
 
     private func stepQuit(model: AppModel, hasCalculator: Bool, finish: @escaping ([String: Any]) -> Void) {
-        // Highlight the test app explicitly, then quit it with Return.
         if hasCalculator,
            let index = model.visibleRows.firstIndex(where: { $0.title == "Calculator" }) {
             model.selected = index
             report["calculatorIndex"] = index
-            report["pidBefore"] = NSWorkspace.shared.runningApplications
-                .first { $0.bundleIdentifier == "com.apple.calculator" }?.processIdentifier ?? 0
-            press(36, "\r")   // Return
+            press(36, "\r")
         } else {
             report["calculatorIndex"] = -1
         }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
             let stillRunning = NSWorkspace.shared.runningApplications
                 .contains { $0.bundleIdentifier == "com.apple.calculator" }
-            self.report["calculatorQuit"] = hasCalculator ? !stillRunning : "not-running-test-skipped"
+            self.report["calculatorQuit"] = hasCalculator ? !stillRunning : "skipped"
             self.stepEscape(model: model, finish: finish)
         }
     }
 
     private func stepEscape(model: AppModel, finish: @escaping ([String: Any]) -> Void) {
-        press(53, "\u{1b}")   // Esc
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+        press(53, "\u{1b}")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             self.report["killModeAfterEsc"] = model.killMode
             self.report["focusAfterEsc"] = SearchFocus.shared.responderDescription
             self.stepTyping(model: model, finish: finish)
@@ -129,18 +153,74 @@ final class SelfTest {
             if self.mechanism == "CGEvent" { self.type("abc") } else {
                 self.sendEvent(0, "a"); self.sendEvent(11, "b"); self.sendEvent(8, "c")
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 self.report["queryAfterTyping"] = model.query
-                self.report["killModeAfterTyping"] = model.killMode
-                // Backspace must stay in kill mode and edit the query.
                 self.press(51, "\u{7F}")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     self.report["queryAfterDelete"] = model.query
                     self.report["killModeAfterDelete"] = model.killMode
-                    self.report["finishedAt"] = ISO8601DateFormatter().string(from: Date())
-                    finish(self.report)
+                    self.stepTabs(model: model, finish: finish)
                 }
             }
+        }
+    }
+
+    private func stepTabs(model: AppModel, finish: @escaping ([String: Any]) -> Void) {
+        tabLog = []
+        let steps: [() -> Void] = [
+            { self.report["mechanism"] = self.mechanism
+              model.showHelp = false
+              if model.killMode { model.exitKillMode() }
+              model.query = ""
+              model.tab = .results
+              self.tabLog.append(model.tab.rawValue) },
+            { self.press(124, "\u{F703}") },
+            { self.tabLog.append(model.tab.rawValue) },
+            { self.press(124, "\u{F703}") },
+            { self.tabLog.append(model.tab.rawValue) },
+            { self.press(124, "\u{F703}") },
+            { self.tabLog.append(model.tab.rawValue) },
+            { self.press(123, "\u{F702}") },
+            { self.tabLog.append(model.tab.rawValue)
+              self.report["tabSequence"] = self.tabLog },
+            { model.query = "chr" },
+            { self.press(124, "\u{F703}") },
+            { self.report["tabWithText"] = model.tab.rawValue
+              self.report["queryWithText"] = model.query },
+            { model.query = "" },
+            { _ = self.shortcut("2"); self.report["command2"] = model.tab.rawValue },
+            { _ = self.shortcut("3") },
+            { self.report["command3"] = model.tab.rawValue },
+            { _ = self.shortcut("1") },
+            { self.report["command1"] = model.tab.rawValue },
+            { self.press(48, "\t") },
+            { self.report["tabKey"] = model.tab.rawValue },
+            { self.sendEvent(48, "\u{19}") },
+            { self.report["shiftTab"] = model.tab.rawValue },
+            { model.tab = .clipboard },
+            { self.press(53, "\u{1b}") },
+            { self.report["tabAfterEsc"] = model.tab.rawValue },
+            { self.press(53, "\u{1b}") },
+            { self.report["panelVisibleAfterEsc"] =
+                NSApp.windows.contains { $0 is LauncherPanel && $0.isVisible } },
+            { self.showLauncher?(.results) },
+            { self.report["appActiveDuringTest"] = NSApp.isActive },
+            { _ = self.shortcut("?") },
+            { self.report["helpOpen"] = model.showHelp },
+            { self.press(53, "\u{1b}") },
+            { self.report["helpAfterEsc"] = model.showHelp },
+            { _ = self.shortcut("k") },
+            { self.report["actionsOpen"] = model.actionsOpen },
+            { self.press(53, "\u{1b}") },
+            { self.report["actionsAfterEsc"] = model.actionsOpen },
+            { _ = self.shortcut(",") },
+            { self.report["settingsWindow"] = NSApp.windows.contains {
+                $0.title == "Tinycast Native Settings" && $0.isVisible } },
+            { NSApp.windows.first { $0.title == "Tinycast Native Settings" }?.close() },
+        ]
+        run(steps) {
+            self.report["finishedAt"] = ISO8601DateFormatter().string(from: Date())
+            finish(self.report)
         }
     }
 }
@@ -151,9 +231,16 @@ enum SelfTestReport {
             .appendingPathComponent("Library/Application Support/TinycastNative/selftest.json")
     }
 
-    static func write(_ report: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: report,
-                                                     options: [.prettyPrinted, .sortedKeys]) else { return }
-        try? data.write(to: url)
+    @discardableResult
+    static func write(_ report: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(report) else { return "report is not valid JSON" }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: report,
+                                                  options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url)
+            return nil
+        } catch {
+            return "write failed: \(error.localizedDescription) → \(url.path)"
+        }
     }
 }
