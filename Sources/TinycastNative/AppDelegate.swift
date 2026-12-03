@@ -56,6 +56,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         model.onRequestClose = { [weak self] in self?.hide() }
         model.onAddQuicklink = { [weak self] in self?.promptForQuicklink() }
         model.onOpenSettings = { [weak self] in self?.showSettings() }
+        model.onHotKeyChange = { [weak self] code, modifiers in
+            self?.applyHotKey(keyCode: code, modifiers: modifiers)
+        }
         model.onSearchTiming = { [weak self] milliseconds in
             self?.log(String(format: "query to rows: %.2f ms", milliseconds))
         }
@@ -147,32 +150,89 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func registerHotKey() {
-        // Tinycast still owns ⌥Space while it runs, so fall back to a nearby chord
-        // and say which one is live instead of failing silently.
-        let candidates: [(UInt32, String)] = [
-            (UInt32(optionKey), "⌥Space"),
-            (UInt32(optionKey | controlKey), "⌃⌥Space"),
-            (UInt32(optionKey | controlKey | cmdKey), "⌃⌥⌘Space"),
+        let result = bindHotKey()
+        activeChord = result.label ?? "none"
+        model?.hotKeyHint = result.label ?? "no shortcut"
+        model?.boundChord = result.label ?? "no shortcut"
+        model?.boundChord = result.label ?? "no shortcut"
+        openMenuItem?.title = "Open Launcher  \(result.label ?? "—")"
+        statusItem.button?.toolTip = "Tinycast — \(result.label ?? "no shortcut")"
+        if let note = result.note { log("hotkey note: \(note)") }
+    }
+
+    /// Binds the configured chord first, then a deterministic fallback list. Returns
+    /// the bound label (nil when nothing could be registered) and a note when the
+    /// bound chord is not the one that was asked for.
+    @discardableResult
+    private func bindHotKey() -> (label: String?, note: String?) {
+        hotKey?.unregister()
+        hotKey = nil
+
+        let requestedCode = Preferences.shared.hotKeyCode
+        let requestedModifiers = Preferences.shared.hotKeyModifiers
+        let requestedLabel = HotKeyChord.label(keyCode: requestedCode, modifiers: requestedModifiers)
+
+        var attempts: [(code: UInt32, modifiers: UInt32)] = [(requestedCode, requestedModifiers)]
+        let fallbacks: [(UInt32, UInt32)] = [
+            (UInt32(kVK_Space), UInt32(optionKey)),
+            (UInt32(kVK_Space), UInt32(optionKey | controlKey)),
+            (UInt32(kVK_Space), UInt32(optionKey | controlKey | cmdKey)),
         ]
-        for (modifiers, label) in candidates {
-            let candidate = GlobalHotKey(keyCode: UInt32(kVK_Space), modifiers: modifiers) { [weak self] in
+        for fallback in fallbacks where !(fallback.0 == requestedCode && fallback.1 == requestedModifiers) {
+            attempts.append(fallback)
+        }
+
+        var failureReason = "no chord could be registered"
+        for attempt in attempts {
+            let candidate = GlobalHotKey(keyCode: attempt.code, modifiers: attempt.modifiers) { [weak self] in
                 self?.hotKeyFiredAt = CFAbsoluteTimeGetCurrent()
                 self?.toggle()
             }
             if candidate.register() {
                 hotKey = candidate
-                activeChord = label
-                openMenuItem?.title = "Open Launcher  \(label)"
-                model?.hotKeyHint = label
-                statusItem.button?.toolTip = "Tinycast — \(label)"
-                log("hotkey bound: \(label)")
-                return
+                let bound = HotKeyChord.label(keyCode: attempt.code, modifiers: attempt.modifiers)
+                if attempt.code == requestedCode && attempt.modifiers == requestedModifiers {
+                    log("hotkey bound: \(bound) (requested \(requestedLabel))")
+                    return (bound, nil)
+                }
+                log("hotkey requested: \(requestedLabel); bound: \(bound) — \(failureReason)")
+                return (bound, "Could not register \(requestedLabel) (\(failureReason)). Using \(bound).")
             }
             candidate.unregister()
+            failureReason = "shortcut already in use"
         }
-        activeChord = "none"
-        openMenuItem?.title = "Open Launcher  (no hotkey — use this menu)"
-        log("hotkey: no chord could be registered")
+        log("hotkey requested: \(requestedLabel); nothing could be registered")
+        return (nil, "No shortcut could be registered; use the menu-bar item.")
+    }
+
+    /// Applies a chord chosen in Settings immediately. On total failure the previous
+    /// preference is restored and rebound, so the app never ends up with no hotkey.
+    @discardableResult
+    func applyHotKey(keyCode: UInt32, modifiers: UInt32) -> String? {
+        guard modifiers != 0 else { return "Add ⌘, ⌥ or ⌃ to the shortcut." }
+        let previousCode = Preferences.shared.hotKeyCode
+        let previousModifiers = Preferences.shared.hotKeyModifiers
+
+        Preferences.shared.hotKeyCode = keyCode
+        Preferences.shared.hotKeyModifiers = modifiers
+
+        let result = bindHotKey()
+        activeChord = result.label ?? "none"
+        openMenuItem?.title = "Open Launcher  \(result.label ?? "—")"
+        statusItem.button?.toolTip = "Tinycast — \(result.label ?? "no shortcut")"
+        model?.hotKeyHint = result.label ?? "no shortcut"
+        model?.boundChord = result.label ?? "no shortcut"
+
+        if result.label == nil {
+            Preferences.shared.hotKeyCode = previousCode
+            Preferences.shared.hotKeyModifiers = previousModifiers
+            _ = bindHotKey()
+            activeChord = Preferences.shared.hotKeyDescription
+            model?.hotKeyHint = Preferences.shared.hotKeyDescription
+            model?.boundChord = Preferences.shared.hotKeyDescription
+            return result.note ?? "That shortcut could not be registered."
+        }
+        return result.note
     }
 
     private func log(_ message: String) {
@@ -408,6 +468,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                    let value = components.queryItems?.first(where: { $0.name == "q" })?.value {
                     model?.query = value
                 }
+            case "hotkey":
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let code = UInt32(items.first { $0.name == "code" }?.value ?? "") ?? Preferences.shared.hotKeyCode
+                let mods = UInt32(items.first { $0.name == "mods" }?.value ?? "") ?? Preferences.shared.hotKeyModifiers
+                _ = applyHotKey(keyCode: code, modifiers: mods)
             case "restart":
                 model?.restartLauncher()
             case "settings":

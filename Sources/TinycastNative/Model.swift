@@ -60,6 +60,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var pendingLabels: [String] = []
     @Published var error: String?
     @Published var hotKeyHint = "⌥Space"
+    @Published var boundChord = Preferences.shared.hotKeyDescription
     @Published var migrationNote: String?
     @Published private(set) var ready = false
     @Published var killMode = false
@@ -75,6 +76,8 @@ final class AppModel: ObservableObject {
     var onRequestClose: (() -> Void)?
     var onAddQuicklink: (() -> Void)?
     var onOpenSettings: (() -> Void)?
+    /// Rebinds the global hotkey; returns an error message when the chord could not be used.
+    var onHotKeyChange: ((UInt32, UInt32) -> String?)?
     /// Milliseconds for one query → rows pass, reported to the latency log.
     var onSearchTiming: ((Double) -> Void)?
     var onNewSnippet: (() -> Void)?

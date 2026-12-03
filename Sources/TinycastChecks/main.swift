@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Carbon.HIToolbox
 import TinycastKit
 
 // A deliberately small test runner: XCTest is not available with Command Line
@@ -414,6 +415,41 @@ do {
     }
     wait(3.5)
     check("graceful quit is confirmed, not assumed", quitVerified, message)
+}
+
+
+// MARK: - Hotkey preference audit
+
+section("Hotkey preference is what gets bound")
+do {
+    check("label comes from modifiers: ⌘Space",
+          HotKeyChord.label(keyCode: UInt32(kVK_Space), modifiers: UInt32(cmdKey)) == "⌘Space")
+    check("label comes from modifiers: ⌥Space",
+          HotKeyChord.label(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey)) == "⌥Space")
+    check("label combines modifiers",
+          HotKeyChord.label(keyCode: UInt32(kVK_Space),
+                            modifiers: UInt32(cmdKey | optionKey | controlKey)) == "⌃⌥⌘Space")
+
+    // The real preference domain, not this test binary's own defaults.
+    let domain = UserDefaults(suiteName: "com.xapqrt.tinycastnative")
+    let code = UInt32(domain?.object(forKey: "hotkey.keyCode") as? Int ?? kVK_Space)
+    let modifiers = UInt32(domain?.object(forKey: "hotkey.modifiers") as? Int ?? optionKey)
+    let persisted = HotKeyChord.label(keyCode: code, modifiers: modifiers)
+
+    let logURL = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/TinycastNative/hotkey.log")
+    let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+    let bound = log.split(separator: "\n")
+        .last { $0.contains("hotkey bound:") }
+        .flatMap { $0.components(separatedBy: "hotkey bound: ").last }
+        .flatMap { $0.split(separator: " ").first.map(String.init) }
+
+    if let bound {
+        check("persisted preference matches the bound chord", bound == persisted,
+              "preference \(persisted), bound \(bound)")
+    } else {
+        print("SKIP  persisted preference vs bound chord — launch the app once to write hotkey.log")
+    }
 }
 
 // MARK: - Done

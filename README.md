@@ -29,7 +29,7 @@ Requires the Swift toolchain from Command Line Tools (no Xcode needed).
 cd ~/Documents/code/tinycast-native
 ./scripts/build-app.sh            # release build + ad-hoc signed .app in dist/
 open dist/TinycastNative.app
-swift run TinycastChecks          # 71 assertions, exits non-zero on failure
+swift run TinycastChecks          # 75 assertions, exits non-zero on failure
 ```
 
 Move `dist/TinycastNative.app` to `/Applications` for the most predictable launch
@@ -119,6 +119,7 @@ plan; permission is what the command needs beyond everything else.
 | Window management | Halves, quarters, maximise, centre, next display | **Accessibility** | 1 |
 | Snippets | New snippet, `{{date}}`, `{{time}}`, `{{datetime}}`, `{{clipboard}}`; `⏎` pastes into the front app | **Accessibility** for the paste; falls back to copying | 1 |
 | Aliases | Short name for any app, quicklink, snippet or command; typed aliases rank first | none | 1 |
+| Global hotkey | Configurable in Settings and applied immediately; the bound chord is read from the preference, never hardcoded | none | 1 |
 | Menu-bar item | Same search field, plus recent apps when empty | none | 1 |
 | Settings | Hotkey, retention, exclusions, launch at login, file indexing, supervisor | none | 1 |
 | Restart Launcher | Detached helper relaunches this app | none | 1 |
@@ -148,7 +149,7 @@ commands, file actions.
 |---|---|---|
 | Idle memory (phys footprint, `top` MEM) | < 40 MB | **29 MB** fresh; ~40 MB after opening windows (Tinycast: 53 MB) |
 | Idle memory (`ps` RSS, includes shared frameworks) | — | ~104 MB (Tinycast: 53 MB) |
-| Hotkey → usable search field | < 50 ms | **44.7 ms cold, 28.1 ms warm** (`hotkey.log`) |
+| Hotkey → usable search field | < 50 ms | **33.2 ms** with ⌘Space, warm (`hotkey.log`) |
 | Keystroke → filtered rows | < 16 ms | **0.43–9.1 ms** (`hotkey.log`, `query to rows`) |
 | Clipboard search, 10,000 entries | < 16 ms | **median 0.37 ms** over 30 runs |
 | Opening a 10k history | < 16 ms | **1.20 ms** |
@@ -183,6 +184,12 @@ removed it again. `tinycastnative://supervisor?on=1` installs it, `?on=0` remove
 
 ## Debug and automation routes
 
+The hotkey is stored in `hotkey.keyCode` / `hotkey.modifiers` for the
+`com.xapqrt.tinycastnative` domain and read at launch. Settings → Change… records a
+new chord, rebinds it in place, and keeps the old one if the new one cannot be
+registered. `hotkey.log` records the requested and the bound chord, so a mismatch
+is visible rather than silent.
+
 The app answers `tinycastnative://` URLs, which is also how these behaviours were
 verified without a human at the keyboard:
 
@@ -194,6 +201,7 @@ verified without a human at the keyboard:
 | `tinycastnative://kill` | open the running-apps list |
 | `tinycastnative://actions` | open the actions panel for the current row |
 | `tinycastnative://settings` | open Settings |
+| `tinycastnative://hotkey?code=49&mods=256` | rebind the hotkey (used to verify live rebinding) |
 | `tinycastnative://restart` | run Restart Launcher |
 | `tinycastnative://supervisor?on=1` / `?on=0` | install / remove the watchdog |
 | `tinycastnative://hang` | **debug:** block the main thread for 60 s (supervisor test) |
@@ -222,7 +230,7 @@ Sources/TinycastKit/      models, fuzzy ranking, LaunchCenter, SQLite stores,
                           migration, calculator, local aliases/snippets,
                           process filter + shell helper
 Sources/TinycastNative/   AppKit shell: hotkey, panel, SwiftUI views, commands
-Sources/TinycastChecks/   assertion runner (71 checks, including a real app quit)
+Sources/TinycastChecks/   assertion runner (75 checks, including a real app quit and a hotkey audit)
 scripts/build-app.sh      release binary → ad-hoc signed .app
 ```
 

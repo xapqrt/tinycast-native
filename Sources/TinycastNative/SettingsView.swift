@@ -17,6 +17,11 @@ final class SettingsModel: ObservableObject {
     @Published var indexFolders = Preferences.shared.indexUserFolders
     @Published var supervisor = Preferences.shared.supervisorEnabled
     @Published var supervisorNote: String?
+    @Published var hotkeyLabel = AppServices.shared?.model.boundChord ?? Preferences.shared.hotKeyDescription
+    @Published var hotkeySaved = Preferences.shared.hotKeyDescription
+    @Published var hotkeyError: String?
+    @Published var recording = false
+    private var monitor: Any?
 
     init() { loadRunning() }
 
@@ -53,6 +58,42 @@ final class SettingsModel: ObservableObject {
     func setFrecency(_ value: Bool) {
         frecency = value
         Preferences.shared.rankingEnabled = value
+    }
+
+    // MARK: - Hotkey
+
+    func beginRecording() {
+        hotkeyError = nil
+        recording = true
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 { self.cancelRecording(); return nil }
+            guard let modifiers = HotKeyChord.carbonModifiers(from: event.modifierFlags) else {
+                self.hotkeyError = "Hold ⌘, ⌥ or ⌃ with the key."
+                return nil
+            }
+            self.stopMonitor()
+            self.apply(code: UInt32(event.keyCode), modifiers: modifiers)
+            return nil
+        }
+    }
+
+    func cancelRecording() {
+        stopMonitor()
+        recording = false
+    }
+
+    private func stopMonitor() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        recording = false
+    }
+
+    private func apply(code: UInt32, modifiers: UInt32) {
+        let error = AppServices.shared?.model.onHotKeyChange?(code, modifiers)
+        hotkeyLabel = AppServices.shared?.model.boundChord ?? "—"
+        hotkeySaved = Preferences.shared.hotKeyDescription
+        hotkeyError = error
     }
 
     func setIndexFolders(_ value: Bool) {
@@ -100,7 +141,26 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 section("Launcher") {
-                    row("Global hotkey", Preferences.shared.hotKeyDescription)
+                    HStack {
+                        Text("Global hotkey").font(.system(size: 12.5))
+                        Spacer()
+                        Text(model.recording ? "Press a shortcut…" : model.hotkeyLabel)
+                            .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(model.recording ? .orange : .primary)
+                        Button(model.recording ? "Cancel" : "Change…") {
+                            if model.recording { model.cancelRecording() } else { model.beginRecording() }
+                        }
+                    }
+                    if let error = model.hotkeyError {
+                        Text(error).font(.system(size: 11)).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if model.hotkeySaved != model.hotkeyLabel {
+                        Text("Saved for the next launch: \(model.hotkeySaved).").font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Applies immediately. If the chord is taken, the previous one stays bound.")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                     Toggle("Rank by what you open most", isOn: Binding(
                         get: { model.frecency }, set: { model.setFrecency($0) }))
                     Toggle("Launch at login", isOn: Binding(

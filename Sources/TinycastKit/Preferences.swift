@@ -29,14 +29,9 @@ public struct Preferences {
         set { defaults.set(newValue, forKey: Key.historyLimit) }
     }
 
+    /// Rendered from the stored values, never from a fixed string.
     public var hotKeyDescription: String {
-        let mods = hotKeyModifiers
-        var parts = ""
-        if mods & UInt32(controlKey) != 0 { parts += "⌃" }
-        if mods & UInt32(optionKey) != 0 { parts += "⌥" }
-        if mods & UInt32(shiftKey) != 0 { parts += "⇧" }
-        if mods & UInt32(cmdKey) != 0 { parts += "⌘" }
-        return parts + "Space"
+        HotKeyChord.label(keyCode: hotKeyCode, modifiers: hotKeyModifiers)
     }
 
     // MARK: - Clipboard policy
