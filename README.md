@@ -29,7 +29,7 @@ Requires the Swift toolchain from Command Line Tools (no Xcode needed).
 cd ~/Documents/code/tinycast-native
 ./scripts/build-app.sh            # release build + ad-hoc signed .app in dist/
 open dist/TinycastNative.app
-swift run TinycastChecks          # 69 assertions, exits non-zero on failure
+swift run TinycastChecks          # 71 assertions, exits non-zero on failure
 ```
 
 Move `dist/TinycastNative.app` to `/Applications` for the most predictable launch
@@ -146,9 +146,10 @@ commands, file actions.
 
 | What | Budget | Measured |
 |---|---|---|
+|---|---|---|
 | Idle memory (phys footprint, `top` MEM) | < 40 MB | **29 MB** fresh; ~40 MB after opening windows (Tinycast: 53 MB) |
 | Idle memory (`ps` RSS, includes shared frameworks) | — | ~104 MB (Tinycast: 53 MB) |
-| Hotkey → usable search field | < 50 ms | **38.0 ms** (`hotkey.log`) |
+| Hotkey → usable search field | < 50 ms | **44.7 ms cold, 28.1 ms warm** (`hotkey.log`) |
 | Keystroke → filtered rows | < 16 ms | **0.43–9.1 ms** (`hotkey.log`, `query to rows`) |
 | Clipboard search, 10,000 entries | < 16 ms | **median 0.37 ms** over 30 runs |
 | Opening a 10k history | < 16 ms | **1.20 ms** |
@@ -222,7 +223,7 @@ Sources/TinycastKit/      models, fuzzy ranking, LaunchCenter, SQLite stores,
                           migration, calculator, local aliases/snippets,
                           process filter + shell helper
 Sources/TinycastNative/   AppKit shell: hotkey, panel, SwiftUI views, commands
-Sources/TinycastChecks/   assertion runner (69 + 9 process-filter checks)
+Sources/TinycastChecks/   assertion runner (71 checks, including a real app quit)
 scripts/build-app.sh      release binary → ad-hoc signed .app
 ```
 

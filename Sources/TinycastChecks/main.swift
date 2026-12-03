@@ -388,6 +388,34 @@ do {
           zip(measured, measured.dropFirst()).allSatisfy { $0.rssMB >= $1.rssMB })
 }
 
+
+// MARK: - Quit a real app
+
+section("Quit an app end to end")
+do {
+    guard let calculator = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.calculator") else {
+        check("Calculator is installed", false, "not found")
+        exit(failed == 0 ? 0 : 1)
+    }
+    NSWorkspace.shared.openApplication(at: calculator, configuration: NSWorkspace.OpenConfiguration())
+    wait(2.5)
+    let running = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier == "com.apple.calculator" }
+    check("the test app is running and appears in the kill list",
+          running.count == 1 && running.allSatisfy { Processes.isAllowed($0) })
+    guard let app = running.first else { exit(failed == 0 ? 0 : 1) }
+
+    var quitVerified = false
+    var message = ""
+    Processes.terminate(AppProcess(pid: app.processIdentifier, name: "Calculator",
+                                   bundleID: "com.apple.calculator", cpu: 0, rssMB: 0),
+                        force: false) { gone, note in
+        quitVerified = gone
+        message = note
+    }
+    wait(3.5)
+    check("graceful quit is confirmed, not assumed", quitVerified, message)
+}
+
 // MARK: - Done
 
 print("\n\(passed) passed, \(failed) failed")

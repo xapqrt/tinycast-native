@@ -9,6 +9,11 @@ public struct AppProcess: Identifiable, Equatable {
     public let cpu: Double
     public let rssMB: Double
     public var id: pid_t { pid }
+
+    public init(pid: pid_t, name: String, bundleID: String?, cpu: Double, rssMB: Double) {
+        self.pid = pid; self.name = name; self.bundleID = bundleID
+        self.cpu = cpu; self.rssMB = rssMB
+    }
 }
 
 // MARK: - Running processes
