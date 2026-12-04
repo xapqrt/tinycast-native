@@ -29,7 +29,7 @@ Requires the Swift toolchain from Command Line Tools (no Xcode needed).
 cd ~/Documents/code/tinycast-native
 ./scripts/build-app.sh            # release build + ad-hoc signed .app in dist/
 open dist/TinycastNative.app
-swift run TinycastChecks          # 110 assertions, exits non-zero on failure
+swift run TinycastChecks          # 118 assertions, exits non-zero on failure
 ```
 
 Move `dist/TinycastNative.app` to `/Applications` for the most predictable launch
@@ -209,6 +209,19 @@ verified without a human at the keyboard:
 | `tinycastnative://appearance?mode=dark` | **debug:** force dark/light appearance |
 | `tinycastnative://hang` | **debug:** block the main thread for 60 s (supervisor test) |
 
+## Full-screen apps
+
+The panel is a non-activating `NSPanel` at `.popUpMenu` level with
+`[.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]`, so it sits
+over a full-screen app instead of pulling the user to another Space.
+
+`show()` never changes the activation policy. It orders the panel front, makes it
+key and focuses the field. macOS only delivers keystrokes to the active app, so the
+app is activated too — **except when the frontmost window is full screen**
+(`AXFullScreen`), where activating is what caused the Space jump. Over a full-screen
+window the panel therefore appears without activation; typing there may not reach
+the field, and that trade-off is logged rather than hidden.
+
 ## Look and keyboard
 
 Graphite surfaces with one warm amber accent, quiet hairlines, no gradients or
@@ -291,7 +304,7 @@ Sources/TinycastKit/      models, fuzzy ranking, LaunchCenter, SQLite stores,
                           migration, calculator, local aliases/snippets,
                           process filter + shell helper
 Sources/TinycastNative/   AppKit shell: hotkey, panel, SwiftUI views, commands
-Sources/TinycastChecks/   assertion runner (110 checks: keyboard, contrast, launch, data)
+Sources/TinycastChecks/   assertion runner (118 checks: keyboard, focus, contrast, launch, data)
 scripts/build-app.sh      release binary → ad-hoc signed .app
 ```
 

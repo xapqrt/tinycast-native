@@ -85,6 +85,13 @@ final class SelfTest {
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
             show(.results)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                if let delegate = NSApp.delegate as? AppDelegate {
+                    let diagnostics = delegate.focusDiagnostics()
+                    self.report["focusDiagnostics"] = diagnostics
+                    self.report.merge(diagnostics) { _, new in new }
+                }
+            }
             model.enterKillMode()
             Processes.refreshIfNeeded()
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {

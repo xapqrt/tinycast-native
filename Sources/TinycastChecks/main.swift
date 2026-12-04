@@ -564,6 +564,36 @@ do {
     }
 }
 
+
+// MARK: - Panel presentation
+
+section("Panel does not take the Space or the app")
+do {
+    let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/TinycastNative/selftest.json")
+    if let data = try? Data(contentsOf: url),
+       let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        check("the app stays inactive while the panel is up",
+              report["appActive"] as? Bool == false)
+        check("activation policy stays accessory",
+              report["activationPolicy"] as? String == "accessory",
+              report["activationPolicy"] as? String ?? "missing")
+        let behaviour = (report["collectionBehavior"] as? String) ?? ""
+        check("panel joins every Space", behaviour.contains("canJoinAllSpaces"), behaviour)
+        check("panel is auxiliary to full-screen windows",
+              behaviour.contains("fullScreenAuxiliary"), behaviour)
+        check("panel is stationary", behaviour.contains("stationary"), behaviour)
+        check("panel is skipped by window cycling", behaviour.contains("ignoresCycle"), behaviour)
+        check("panel sits above a full-screen app (popUpMenu level)",
+              (report["windowLevel"] as? NSNumber)?.intValue == 101,
+              "\(report["windowLevel"] ?? "missing")")
+        check("the panel is on the active Space",
+              report["isOnActiveSpace"] as? Bool == true)
+    } else {
+        print("SKIP  panel presentation — run tinycastnative://selftest?detached=1 first")
+    }
+}
+
 // MARK: - Done
 
 print("\n\(passed) passed, \(failed) failed")
