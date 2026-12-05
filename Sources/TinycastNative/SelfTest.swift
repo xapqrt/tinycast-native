@@ -111,6 +111,9 @@ final class SelfTest {
         report["selectedBefore"] = model.selected
         report["appActive"] = NSApp.isActive
         report["rowTitles"] = model.visibleRows.prefix(20).map(\.title)
+        if let delegate = NSApp.delegate as? AppDelegate {
+            report["visibleAfterResign"] = delegate.simulateResignForTest()
+        }
 
         let before = model.selected
         post(125)

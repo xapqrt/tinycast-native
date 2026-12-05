@@ -38,6 +38,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var shownAt = Date.distantPast
     private var spaceChangeCount = 0
     private var activationCount = 0
+    private var clickMonitor: Any?
+
+    var collectionBehaviour: String {
+        let behaviour = panel?.collectionBehavior ?? []
+        var flags: [String] = []
+        if behaviour.contains(.canJoinAllSpaces) { flags.append("canJoinAllSpaces") }
+        if behaviour.contains(.fullScreenAuxiliary) { flags.append("fullScreenAuxiliary") }
+        if behaviour.contains(.stationary) { flags.append("stationary") }
+        if behaviour.contains(.ignoresCycle) { flags.append("ignoresCycle") }
+        return flags.joined(separator: ",")
+    }
     private var supportDir: URL!
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -68,7 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let model = AppModel(support: supportDir, clipboard: clipboard, quicklinks: quicklinks, local: local)
         AppServices.shared = AppServices(model: model)
         model.migrationNote = migrationNote
-        model.onRequestClose = { [weak self] in self?.hide() }
+        model.onRequestClose = { [weak self] reason in self?.hide(reason: reason) }
         model.onAddQuicklink = { [weak self] in self?.promptForQuicklink() }
         model.onOpenSettings = { [weak self] in self?.showSettings() }
         model.onHotKeyChange = { [weak self] code, modifiers in
@@ -160,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         menu.addItem(.separator())
         menu.addItem(item("Refresh Apps & Files", #selector(refreshCatalog), key: ""))
         menu.addItem(item("Simulate Hung Launch (test)", #selector(simulateHung), key: ""))
+        menu.addItem(item("Test over full-screen (takes the screen ~10 s)", #selector(runFullScreenTest), key: ""))
         menu.addItem(item("Reveal Data Folder", #selector(revealData), key: ""))
         menu.addItem(.separator())
         menu.addItem(item("Quit Tinycast Native", #selector(quit), key: "q"))
@@ -174,7 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func buildPanel(model: AppModel) {
         let panel = LauncherPanel(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480),
-                                  styleMask: [.borderless, .nonactivatingPanel],
+                                  styleMask: [.borderless],
                                   backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -326,6 +338,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     /// Recorded by the self-test: what the panel did around showing, not what we
     /// hope it did.
+    func logHarness(_ message: String) { log(message) }
+
     func focusDiagnostics() -> [String: Any] {
         let panel = self.panel
         let behaviour = panel?.collectionBehavior ?? []
@@ -343,27 +357,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             "spaceChangeFired": spaceChangeCount > 0,
             "activationFired": activationCount > 0,
             "windowLevel": Int(panel?.level.rawValue ?? 0),
+            "styleMask": panel.map { String($0.styleMask.rawValue) } ?? "none",
+            "hasNonactivatingMask": panel?.styleMask.contains(.nonactivatingPanel) ?? false,
+            "panelVisible": panel?.isVisible ?? false,
         ]
+    }
+
+    var panelLevel: Int { Int(panel?.level.rawValue ?? 0) }
+
+    /// Sends one character through the panel and reports whether it reached the query.
+    func driveTestKey() -> Bool {
+        guard let panel, let model else { return false }
+        model.query = ""
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                           timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                                           characters: "a", charactersIgnoringModifiers: "a",
+                                           isARepeat: false, keyCode: 0) else { return false }
+        panel.sendEvent(event)
+        return model.query == "a"
+    }
+
+    /// Debug: proves a resign cannot hide the panel.
+    func simulateResignForTest() -> Bool {
+        windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification, object: panel))
+        return panel?.isVisible ?? false
     }
 
     var focusDiagnosticsDescription: String {
         focusDiagnostics().map { "\($0.key)=\($0.value)" }.sorted().joined(separator: " ")
-    }
-
-    /// True when the frontmost app's focused window is in full screen. Uses the
-    /// Accessibility attribute; without permission this returns false and we fall
-    /// back to the normal (activating) behaviour.
-    var frontmostWindowIsFullScreen: Bool {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return false }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
-        var windowValue: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &windowValue) == .success,
-              let windowValue else { return false }
-        let window = windowValue as! AXUIElement
-        var fullScreenValue: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &fullScreenValue) == .success,
-              let fullScreenValue else { return false }
-        return (fullScreenValue as? Bool) ?? false
     }
 
     private func policyName(_ policy: NSApplication.ActivationPolicy) -> String {
@@ -379,7 +400,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.main.async { SearchFocus.shared.focus() }
     }
 
-    func show(tab: LauncherTab = .results) {
+    func show(tab: LauncherTab = .results, trigger: String = "hotkey") {
         guard let model else { return }
         let t0 = CFAbsoluteTimeGetCurrent()
         model.tab = tab
@@ -397,18 +418,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // No activation at all: an activating app pulls the window server to its own
         // Space, which is the desktop jump over a full-screen app. A non-activating
         // panel becomes key and takes typing while the app stays inactive.
-        panel.orderFrontRegardless()
-        panel.makeKey()
-        // A non-activating panel can be key, but macOS only delivers keystrokes to
-        // the active app, so typing needs activation — except over a full-screen
-        // window, where activating switches Spaces (the reported jump). Trade-off is
-        // logged and surfaced rather than hidden.
-        if frontmostWindowIsFullScreen {
-            log("show: full-screen front window — not activating (typing may not reach the panel)")
-        } else {
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        let activeBefore = NSApp.isActive
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
         shownAt = Date()
+        installClickMonitor()
+        log("show trigger=\(trigger) level=\(panel.level.rawValue) behavior=\(collectionBehaviour) " +
+            "activeBefore=\(activeBefore) activeAfter=\(NSApp.isActive) key=\(panel.isKeyWindow) " +
+            "spaceChange=\(spaceChangeCount > 0)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, let panel = self.panel, panel.isVisible else { return }
+            self.log("show+600 trigger=\(trigger) active=\(NSApp.isActive) key=\(panel.isKeyWindow) " +
+                     "visible=\(panel.isVisible) spaceChange=\(self.spaceChangeCount > 0)")
+        }
         log(String(format: "show.orderedFront %.1f ms", (CFAbsoluteTimeGetCurrent() - t0) * 1000))
         DispatchQueue.main.async {
             SearchFocus.shared.focus()
@@ -431,9 +453,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
     }
 
-    func hide() {
-        // The app never changed activation policy, so nothing to restore here.
-        panel?.orderOut(nil)
+    func hide(reason: String = "unknown") {
+        guard let panel, panel.isVisible else { return }
+        panel.orderOut(nil)
+        removeClickMonitor()
+        log("hide reason=\(reason)")
+    }
+
+    private func installClickMonitor() {
+        removeClickMonitor()
+        guard !testingDetached else { return }
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self, let panel = self.panel, panel.isVisible else { return }
+            let point = NSEvent.mouseLocation
+            if !panel.frame.contains(point) { self.hide(reason: "clickOutside") }
+        }
+    }
+
+    private func removeClickMonitor() {
+        if let clickMonitor { NSEvent.removeMonitor(clickMonitor) }
+        clickMonitor = nil
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -442,11 +481,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        // A focus bounce right after showing (another process grabbing activation)
-        // must not close the launcher before you can type in it.
-        guard Date().timeIntervalSince(shownAt) > 0.45 else { return }
-        guard !testingDetached else { return }
-        hide()
+        // A focus bounce must never dismiss the launcher; only an explicit action
+        // does that (Esc, running a row, a click outside).
+        guard let panel, panel.isVisible else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self, let panel = self.panel, panel.isVisible else { return }
+            if !panel.isKeyWindow {
+                panel.makeKey()
+                self.log("resign: re-made key (still visible)")
+            }
+        }
     }
 
     // MARK: - Menu actions
@@ -459,6 +503,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func simulateHung() {
         show()
         model?.simulateHungLaunch()
+    }
+
+    @objc private func runFullScreenTest() {
+        let alert = NSAlert()
+        alert.messageText = "Test the launcher over a full-screen app?"
+        alert.informativeText = "This takes the screen for about 10 seconds, opens a full-screen window, then puts everything back. It runs only because you chose it."
+        alert.addButton(withTitle: "Run test")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        FullScreenHarness.shared.run(app: self)
     }
 
     @objc private func revealData() {
@@ -498,7 +552,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             // Rebuild the content so toggles reflect changes made elsewhere (a URL
             // command, the supervisor being removed) instead of a stale snapshot.
             existing.contentView = NSHostingView(rootView: SettingsView(model: SettingsModel()))
-            NSApp.setActivationPolicy(.regular)
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -511,14 +564,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.contentView = NSHostingView(rootView: SettingsView(model: SettingsModel()))
         window.center()
-        NSApp.setActivationPolicy(.regular)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow = window
     }
 
     private func promptForSnippet() {
-        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
 
         let alert = NSAlert()
@@ -610,7 +661,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === settingsWindow {
             settingsWindow = nil
-            if panel?.isVisible != true { NSApp.setActivationPolicy(.accessory) }
+            // Policy is never changed by this app.
         }
     }
 

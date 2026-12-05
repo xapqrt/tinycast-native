@@ -594,6 +594,49 @@ do {
     }
 }
 
+
+// MARK: - Presentation rules
+
+section("Panel presentation rules")
+do {
+    let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/TinycastNative/selftest.json")
+    if let data = try? Data(contentsOf: url),
+       let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+        check("the panel is not non-activating",
+              report["hasNonactivatingMask"] as? Bool == false,
+              "\(report["styleMask"] ?? "no mask recorded")")
+        check("level is above normal",
+              ((report["windowLevel"] as? NSNumber)?.intValue ?? 0) > 0,
+              "\(report["windowLevel"] ?? "missing")")
+        let behaviour = (report["collectionBehavior"] as? String) ?? ""
+        check("panel can join a full-screen Space",
+              behaviour.contains("fullScreenAuxiliary"), behaviour)
+        check("a resign cannot hide the panel",
+              report["visibleAfterResign"] as? Bool == true)
+
+        let logURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/TinycastNative/hotkey.log")
+        let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        check("hide is always logged with a reason",
+              log.contains("hide reason="), "hide reason=")
+    } else {
+        print("SKIP  presentation rules — run tinycastnative://selftest?detached=1 first")
+    }
+
+    // No source file may set an activation policy: that is what moves Spaces.
+    let sources = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        .appendingPathComponent("Sources/TinycastNative")
+    if let files = try? FileManager.default.contentsOfDirectory(at: sources, includingPropertiesForKeys: nil) {
+        let offenders = files.filter { $0.pathExtension == "swift" }
+            .filter { (try? String(contentsOf: $0, encoding: .utf8))?.contains("setActivationPolicy") == true }
+        check("no code calls setActivationPolicy", offenders.isEmpty,
+              offenders.map(\.lastPathComponent).joined(separator: ", "))
+    } else {
+        print("SKIP  source scan — run the checks from the repository root")
+    }
+}
+
 // MARK: - Done
 
 print("\n\(passed) passed, \(failed) failed")

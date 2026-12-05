@@ -74,7 +74,8 @@ final class AppModel: ObservableObject {
     let localStore: LocalStore
 
     var programmaticChangeCount: Int?
-    var onRequestClose: (() -> Void)?
+    /// Reason is logged by the delegate: escape, action, clickOutside.
+    var onRequestClose: ((String) -> Void)?
     var onAddQuicklink: (() -> Void)?
     var onOpenSettings: (() -> Void)?
     /// Rebinds the global hotkey; returns an error message when the chord could not be used.
@@ -331,7 +332,7 @@ final class AppModel: ObservableObject {
         if actionsOpen { exitActions(); return }
         if killMode { exitKillMode(); return }
         if tab != .results { tab = .results; SearchFocus.shared.focus(); return }
-        onRequestClose?()
+        onRequestClose?("escape")
     }
 
     func toggleHelp() {
@@ -383,7 +384,7 @@ final class AppModel: ObservableObject {
         case .done:
             reloadCommands()
         case .hide:
-            onRequestClose?()
+            onRequestClose?("action")
         case .error(let message):
             error = message
         case .paste(let text):
@@ -405,7 +406,7 @@ final class AppModel: ObservableObject {
                 switch result {
                 case .success:
                     self.catalog.recordOpen(bundleID: entry.bundleID, at: self.rankingURL)
-                    self.onRequestClose?()
+                    self.onRequestClose?("action")
                 case .failure(let failure):
                     self.error = "\(entry.title): \(failure.localizedDescription)"
                 }
@@ -423,7 +424,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             DispatchQueue.main.async {
                 switch result {
-                case .success: self.onRequestClose?()
+                case .success: self.onRequestClose?("action")
                 case .failure(let failure): self.error = "\(link.name): \(failure.localizedDescription)"
                 }
             }
@@ -443,7 +444,7 @@ final class AppModel: ObservableObject {
             return
         }
         programmaticChangeCount = NSPasteboard.general.changeCount
-        onRequestClose?()
+        onRequestClose?("action")
     }
 
     func copyText(_ text: String) {
@@ -451,7 +452,7 @@ final class AppModel: ObservableObject {
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)
         programmaticChangeCount = pasteboard.changeCount
-        onRequestClose?()
+        onRequestClose?("action")
     }
 
     func togglePin(_ clip: ClipItem) {
@@ -486,7 +487,7 @@ final class AppModel: ObservableObject {
     }
 
     func pasteText(_ text: String) {
-        onRequestClose?()
+        onRequestClose?("action")
         if !Pastem.paste(text) {
             // Without Accessibility we can still hand over the text.
             NSPasteboard.general.clearContents()
@@ -640,7 +641,7 @@ final class AppModel: ObservableObject {
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.prompt = "Open With"
         panel.message = "Choose the app to open \(entry.title)"
-        onRequestClose?()
+        onRequestClose?("action")
         guard panel.runModal() == .OK, let app = panel.url else { return }
         let configuration = NSWorkspace.OpenConfiguration()
         NSWorkspace.shared.open([entry.target.url], withApplicationAt: app,
